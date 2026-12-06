@@ -24,13 +24,15 @@
         const CARD_OVERLAP = 32;
         const SIDE_PAD = 32;
         const MIN_FLAKES = 16;
-        const MAX_FLAKES = 190;
+        const MAX_FLAKES = 420;
+        const MAX_TPS = 500;
 
         const state = {
             convId: '',
             lastIdx: -1,
             lastWriteMs: 0,
             tokPerSec: 0,
+            speedMul: 1,
             targetPct: 0,
             curPct: 0,
             hasBaseline: false,
@@ -159,14 +161,17 @@
             return null;
         };
 
-        const computeTargetFlakes = (nowMs) => {
+        const computeSnowDynamics = (nowMs) => {
             const streamingBtn = isActiveConvStreaming(nowMs);
             const recentWrite = state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500;
-            if (!streamingBtn && !recentWrite) return MIN_FLAKES;
+            if (!streamingBtn && !recentWrite) return { flakes: MIN_FLAKES, speedMul: 1 };
             const tps = Number(state.tokPerSec || 0);
-            if (!(tps > 0)) return streamingBtn ? 18 : MIN_FLAKES;
-            const ratio = clamp01(tps / 220);
-            return Math.round(MIN_FLAKES + ratio * (MAX_FLAKES - MIN_FLAKES));
+            if (!(tps > 0)) return { flakes: streamingBtn ? 18 : MIN_FLAKES, speedMul: 1 };
+            const ratio = clamp01(tps / MAX_TPS);
+            return {
+                flakes: Math.round(MIN_FLAKES + ratio * (MAX_FLAKES - MIN_FLAKES)),
+                speedMul: 1 + ratio * 1.5
+            };
         };
 
         const triggerSantaSleigh = (oldPct, newPct) => {
@@ -676,8 +681,11 @@
                 }
             }
 
-            // Manage flake count based on streaming tok/s
-            const targetFlakes = computeTargetFlakes(nowMs);
+            // Manage flake count & falling speed linearly based on streaming tok/s (0..500 tok/s)
+            const dyn = computeSnowDynamics(nowMs);
+            const targetFlakes = dyn.flakes;
+            state.speedMul += (dyn.speedMul - state.speedMul) * Math.min(1, dt * 3.5);
+            if (Math.abs(dyn.speedMul - state.speedMul) < 0.005) state.speedMul = dyn.speedMul;
             if (state.flakes.length === 0) {
                 for (let i = 0; i < targetFlakes; i++) {
                     state.flakes.push(spawnFlake(cardW, true));
@@ -688,7 +696,7 @@
                     if (!f.retiring) activeCount++;
                 }
                 if (activeCount < targetFlakes) {
-                    const addCount = Math.min(7, targetFlakes - activeCount);
+                    const addCount = Math.min(12, targetFlakes - activeCount);
                     for (let i = 0; i < addCount; i++) {
                         state.flakes.push(spawnFlake(cardW, false));
                     }
@@ -739,7 +747,7 @@
             for (const f of state.flakes) {
                 const minX = SIDE_PAD + f.r;
                 const maxX = Math.max(minX, SIDE_PAD + cardW - f.r);
-                f.y += f.vy * dt;
+                f.y += f.vy * state.speedMul * dt;
                 f.x += Math.sin(tSec * f.sway + f.phase) * 9 * dt;
                 if (f.x < minX) f.x = minX;
                 else if (f.x > maxX) f.x = maxX;
