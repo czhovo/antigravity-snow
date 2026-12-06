@@ -49,8 +49,47 @@ function patchUtilsJs(utilsContent) {
             const snowInFlight = new Map();
             const cpTailCache = new Map();
             const childToParent = new Map();
+            const childParentCache = new Map();
             const childMetaCache = new Map();
-            const UUID_GLOBAL_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+            const resolveDirectParent = (ch) => {
+                if (!ch) return '';
+                if (childParentCache.has(ch)) return childParentCache.get(ch);
+                try {
+                    const chTp = pathMod.join(brainDir, ch, '.system_generated', 'logs', 'transcript.jsonl');
+                    if (!fsMod.existsSync(chTp)) return null;
+                    const st = fsMod.statSync(chTp);
+                    if (st.size <= 0) return null;
+                    const readSize = Math.min(st.size, 2048);
+                    const buf = Buffer.alloc(readSize);
+                    const fd = fsMod.openSync(chTp, 'r');
+                    try {
+                        fsMod.readSync(fd, buf, 0, readSize, 0);
+                    } finally {
+                        fsMod.closeSync(fd);
+                    }
+                    const firstLine = buf.toString('utf8').split('\\n')[0] || '';
+                    const s = firstLine.trim();
+                    let parentCid = '';
+                    if (s && s[0] === '{') {
+                        try {
+                            const firstObj = JSON.parse(s);
+                            if (firstObj && firstObj.type === 'SYSTEM_MESSAGE') {
+                                const cStr = String(firstObj.content || '');
+                                const m = cStr.match(/sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+                                if (m) parentCid = m[1].toLowerCase();
+                            }
+                        } catch (_pe) {}
+                    }
+                    childParentCache.set(ch, parentCid);
+                    if (childParentCache.size > 200) {
+                        childParentCache.delete(childParentCache.keys().next().value);
+                    }
+                    return parentCid;
+                } catch (_re) {
+                    return '';
+                }
+            };
 
             const readCompactionState = (cid, effLimit) => {
                 try {
@@ -80,20 +119,30 @@ function patchUtilsJs(utilsContent) {
                         for (const ln of lines) {
                             const s = ln.trim();
                             if (!s || s[0] !== '{') continue;
-                            if (s.indexOf('conversationId') !== -1 || s.indexOf('conversation_id') !== -1 || s.indexOf('subagent') !== -1 || s.indexOf('Subagent') !== -1) {
-                                const matches = s.match(UUID_GLOBAL_RE);
-                                if (matches) {
-                                    for (const u of matches) {
-                                        const low = u.toLowerCase();
-                                        if (low !== cid) childSet.add(low);
-                                    }
-                                }
-                            }
                             let obj = null;
                             try { obj = JSON.parse(s); } catch (_pe) { continue; }
                             const t = obj && obj.type;
                             const si = Number(obj && obj.step_index);
                             const stStr = String(obj && obj.status || '');
+                            const cStr = String(obj && obj.content || '');
+                            if (t === 'GENERIC' && cStr.indexOf('Created the following subagent:') !== -1) {
+                                const mSub = cStr.match(/"conversationId"\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
+                                if (mSub) {
+                                    const low = mSub[1].toLowerCase();
+                                    const directParent = resolveDirectParent(low);
+                                    if (low !== cid && (directParent === cid || directParent === null)) {
+                                        childSet.add(low);
+                                    }
+                                }
+                            } else if (t === 'SYSTEM_MESSAGE' && cStr.indexOf('[Message]') !== -1 && cStr.indexOf('sender=') !== -1) {
+                                const mSender = cStr.match(/sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+                                if (mSender) {
+                                    const low = mSender[1].toLowerCase();
+                                    if (low !== cid && resolveDirectParent(low) === cid) {
+                                        childSet.add(low);
+                                    }
+                                }
+                            }
                             if (t === 'PLANNER_RESPONSE' && ('input_tokens' in obj || 'output_tokens' in obj)) {
                                 if (!Number.isNaN(si) && si > lastPlannerIdx) lastPlannerIdx = si;
                             } else if (t === 'CHECKPOINT' && stStr === 'DONE') {
@@ -372,7 +421,7 @@ function patchUtilsJs(utilsContent) {
                 }
             } catch (_we) {}
 
-            const aggregateActiveSubagents = async (children) => {
+            const aggregateActiveSubagents = async (parentCid, children) => {
                 if (!Array.isArray(children) || children.length === 0) {
                     return { subagent_tok_per_sec: 0, subagent_mtime_ms: 0, active_subagents: 0 };
                 }
@@ -381,6 +430,8 @@ function patchUtilsJs(utilsContent) {
                 let maxMtime = 0;
                 let activeCnt = 0;
                 for (const ch of children) {
+                    const directParent = resolveDirectParent(ch);
+                    if (directParent !== null && directParent !== parentCid) continue;
                     const chDb = pathMod.join(convDir, ch + '.db');
                     if (!fsMod.existsSync(chDb)) continue;
                     let dbSt = null;
@@ -391,7 +442,8 @@ function patchUtilsJs(utilsContent) {
                         if (fsMod.existsSync(chWal)) walSt = fsMod.statSync(chWal);
                     } catch (_s2) {}
                     if (!dbSt) continue;
-                    const chMtime = Math.max(dbSt.mtimeMs || 0, walSt ? (walSt.mtimeMs || 0) : 0);
+                    const walActiveMs = (walSt && walSt.size > 0) ? (walSt.mtimeMs || 0) : 0;
+                    const chMtime = Math.max(dbSt.mtimeMs || 0, walActiveMs);
                     if ((nowMs - chMtime) > 12000) continue;
                     activeCnt++;
                     if (chMtime > maxMtime) maxMtime = chMtime;
@@ -446,7 +498,7 @@ function patchUtilsJs(utilsContent) {
                     const sig = dbSig + '|' + cpState.sig;
                     const cached = snowCache.get(cid);
                     const nowMs = Date.now();
-                    const subAgg = await aggregateActiveSubagents(cpState.children);
+                    const subAgg = await aggregateActiveSubagents(cid, cpState.children);
                     const attachExtra = (baseRes) => {
                         if (!baseRes) return null;
                         const out = Object.assign({}, baseRes, subAgg);
