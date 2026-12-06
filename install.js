@@ -15,6 +15,13 @@ const {
     cleanUtilsJs,
     patchUtilsJs
 } = require('./src/main_patch');
+const {
+    BADGE_PRELOAD_SIG_START,
+    cleanBadgePreloadJs,
+    patchBadgePreloadJs,
+    cleanBadgeUtilsJs,
+    patchBadgeUtilsJs
+} = require('./src/badge_main_patch');
 
 // Ensure common macOS tool paths are present when invoked from Finder/.command
 if (process.platform === 'darwin') {
@@ -269,11 +276,13 @@ function replaceFileWithRetry(srcPath, destPath) {
     throw lastErr;
 }
 
-function applyPatch(resourcesDir, uninstall) {
+function applyPatch(resourcesDir, opts) {
+    const { uninstall, withSnow, withBadge } = opts;
     const asarPath = path.join(resourcesDir, 'app.asar');
     const bakPath = path.join(resourcesDir, 'app.asar.snow.bak');
     const originalLive = fs.readFileSync(asarPath);
-    const hasSnowAlready = originalLive.includes(Buffer.from(PRELOAD_SIG_START, 'utf8'));
+    const hasPatchedBefore = originalLive.includes(Buffer.from(PRELOAD_SIG_START, 'utf8'))
+        || originalLive.includes(Buffer.from(BADGE_PRELOAD_SIG_START, 'utf8'));
 
     const buildDir = fs.mkdtempSync(path.join(resourcesDir, '.ag-snow-'));
     try {
@@ -281,28 +290,37 @@ function applyPatch(resourcesDir, uninstall) {
         const candidatePath = path.join(buildDir, 'candidate.asar');
         fs.writeFileSync(sourceArchive, originalLive);
 
-        const runtimeSource = fs.readFileSync(path.join(__dirname, 'src', 'snow_runtime.js'), 'utf8');
-        const modifierMap = uninstall
-            ? new Map([
-                ['dist/preload.js', (content) => cleanPreloadJs(content)],
-                ['dist/utils.js', (content) => cleanUtilsJs(content)]
-            ])
-            : new Map([
-                ['dist/preload.js', (content) => patchPreloadJs(content, runtimeSource)],
-                ['dist/utils.js', (content) => patchUtilsJs(content)]
-            ]);
+        const snowRuntime = withSnow ? fs.readFileSync(path.join(__dirname, 'src', 'snow_runtime.js'), 'utf8') : '';
+        const badgeRuntime = withBadge ? fs.readFileSync(path.join(__dirname, 'src', 'badge_runtime.js'), 'utf8') : '';
 
-        console.log(uninstall ? '[Patch] Removing antigravity-snow from app.asar...' : '[Patch] Injecting antigravity-snow into app.asar...');
+        const modifierMap = new Map([
+            ['dist/preload.js', (content) => {
+                let out = content;
+                if (withSnow) out = uninstall ? cleanPreloadJs(out) : patchPreloadJs(out, snowRuntime);
+                if (withBadge) out = uninstall ? cleanBadgePreloadJs(out) : patchBadgePreloadJs(out, badgeRuntime);
+                return out;
+            }],
+            ['dist/utils.js', (content) => {
+                let out = content;
+                if (withSnow) out = uninstall ? cleanUtilsJs(out) : patchUtilsJs(out);
+                if (withBadge) out = uninstall ? cleanBadgeUtilsJs(out) : patchBadgeUtilsJs(out);
+                return out;
+            }]
+        ]);
+
+        const modsLabel = [withSnow ? 'snow' : '', withBadge ? 'badge' : ''].filter(Boolean).join(' + ');
+        console.log(uninstall ? `[Patch] Removing [${modsLabel}] from app.asar...` : `[Patch] Injecting [${modsLabel}] into app.asar...`);
         const modifiedFiles = patchAsarArchive(sourceArchive, candidatePath, modifierMap);
         if (!modifiedFiles.has('dist/preload.js') || !modifiedFiles.has('dist/utils.js')) {
             throw new Error('Could not find dist/preload.js or dist/utils.js inside app.asar');
         }
 
+        const requiredSig = uninstall ? null : (withSnow ? PRELOAD_SIG_START : BADGE_PRELOAD_SIG_START);
         validateAsarCandidate(
             sourceArchive,
             candidatePath,
             ['dist/preload.js', 'dist/utils.js'],
-            uninstall ? null : PRELOAD_SIG_START
+            requiredSig
         );
 
         // Syntax check every modified JS file using Node itself
@@ -316,7 +334,7 @@ function applyPatch(resourcesDir, uninstall) {
         const plistPath = macBundle ? path.join(macBundle, 'Contents', 'Info.plist') : null;
         const plistBackup = plistPath && fs.existsSync(plistPath) ? fs.readFileSync(plistPath) : null;
 
-        if (!uninstall && !hasSnowAlready && !fs.existsSync(bakPath)) {
+        if (!uninstall && !hasPatchedBefore && !fs.existsSync(bakPath)) {
             fs.writeFileSync(bakPath, originalLive);
         }
 
@@ -328,7 +346,7 @@ function applyPatch(resourcesDir, uninstall) {
             return false;
         }
 
-        console.log(uninstall ? '[OK] antigravity-snow uninstalled cleanly!' : '[OK] antigravity-snow installed successfully!');
+        console.log(uninstall ? `[OK] Uninstalled [${modsLabel}] cleanly!` : `[OK] Installed [${modsLabel}] successfully!`);
         return true;
     } catch (err) {
         console.error(`[Error] ${err.message}`);
@@ -367,15 +385,19 @@ function main() {
     let noKill = false;
     let noRestart = false;
     let manualDir = '';
+    let withSnow = true;
+    let withBadge = true;
 
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--uninstall' || args[i] === '--remove') uninstall = true;
         else if (args[i] === '--no-kill') noKill = true;
         else if (args[i] === '--no-restart') noRestart = true;
+        else if (args[i] === '--snow-only' || args[i] === '--no-badge') { withSnow = true; withBadge = false; }
+        else if (args[i] === '--badge-only' || args[i] === '--no-snow') { withSnow = false; withBadge = true; }
         else if (args[i] === '--install-dir' && args[i + 1]) manualDir = args[++i];
         else if (args[i].startsWith('--install-dir=')) manualDir = args[i].slice('--install-dir='.length);
         else if (args[i] === '--help' || args[i] === '-h') {
-            console.log('Usage: node install.js [--uninstall] [--install-dir <path>] [--no-kill] [--no-restart]');
+            console.log('Usage: node install.js [--snow-only | --badge-only] [--uninstall] [--install-dir <path>] [--no-kill] [--no-restart]');
             process.exit(0);
         }
     }
@@ -393,7 +415,7 @@ function main() {
         closeAntigravityProcesses();
     }
 
-    const ok = applyPatch(resourcesDir, uninstall);
+    const ok = applyPatch(resourcesDir, { uninstall, withSnow, withBadge });
     if (!ok) process.exit(1);
 
     if (wasRunning && !noKill && !noRestart) {

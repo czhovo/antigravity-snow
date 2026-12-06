@@ -674,6 +674,9 @@
                             const oldP = Math.max(state.curPct, state.targetPct, prevNative, 18);
                             state.targetPct = nativePct;
                             triggerSantaSleigh(oldP, nativePct);
+                            if (typeof window.__agBadgeOnCompacted === 'function') {
+                                try { window.__agBadgeOnCompacted(state.convId, nativePct); } catch (_be) {}
+                            }
                         } else if (Math.abs(nativePct - state.targetPct) >= 0.5 && !state.sleigh) {
                             state.targetPct = nativePct;
                         }

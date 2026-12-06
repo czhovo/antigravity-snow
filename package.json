@@ -4,8 +4,12 @@
   "description": "Data-driven snowfall, context-window snowdrift, and instant Santa sleigh compaction animation for Google Antigravity",
   "main": "install.js",
   "scripts": {
-    "install-snow": "node install.js",
-    "uninstall-snow": "node install.js --uninstall"
+    "install-all": "node install.js",
+    "install-snow": "node install.js --snow-only",
+    "install-badge": "node install.js --badge-only",
+    "uninstall-all": "node install.js --uninstall",
+    "uninstall-snow": "node install.js --uninstall --snow-only",
+    "uninstall-badge": "node install.js --uninstall --badge-only"
   },
   "keywords": [
     "antigravity",
