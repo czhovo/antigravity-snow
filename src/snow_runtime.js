@@ -23,8 +23,8 @@
         const SKY_H = 96;
         const CARD_OVERLAP = 32;
         const SIDE_PAD = 32;
-        const MIN_FLAKES = 16;
-        const MAX_FLAKES = 420;
+        const MIN_FLAKES = 10;
+        const MAX_FLAKES = 252;
         const MAX_TPS = 500;
 
         const state = {
@@ -166,7 +166,7 @@
             const recentWrite = state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500;
             if (!streamingBtn && !recentWrite) return { flakes: MIN_FLAKES, speedMul: 1 };
             const tps = Number(state.tokPerSec || 0);
-            if (!(tps > 0)) return { flakes: streamingBtn ? 18 : MIN_FLAKES, speedMul: 1 };
+            if (!(tps > 0)) return { flakes: streamingBtn ? 11 : MIN_FLAKES, speedMul: 1 };
             const ratio = clamp01(tps / MAX_TPS);
             return {
                 flakes: Math.round(MIN_FLAKES + ratio * (MAX_FLAKES - MIN_FLAKES)),
@@ -369,7 +369,7 @@
             return {
                 x: minX + Math.random() * (maxX - minX),
                 y: randomY ? Math.random() * (SKY_H - 6) : -(2 + Math.random() * 18),
-                vy: 14 + Math.random() * 20,
+                vy: 11.2 + Math.random() * 16,
                 r,
                 a: 0.35 + Math.random() * 0.52,
                 sway: 0.5 + Math.random() * 1.2,
@@ -696,7 +696,7 @@
                     if (!f.retiring) activeCount++;
                 }
                 if (activeCount < targetFlakes) {
-                    const addCount = Math.min(12, targetFlakes - activeCount);
+                    const addCount = Math.min(7, targetFlakes - activeCount);
                     for (let i = 0; i < addCount; i++) {
                         state.flakes.push(spawnFlake(cardW, false));
                     }

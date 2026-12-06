@@ -9,7 +9,7 @@ Data-driven snowfall, context-window snowdrift, and instant Santa sleigh compact
 ## ✨ 功能特性 / Features
 
 1. **流式速度驱动降雪（Streaming-Driven Snowfall）**
-   - 实时读取当前会话 `gen_metadata` 遥测数据，在 `0 ~ 500 tok/s` 区间内将雪花密度（`16 ~ 420` 片）与下落速度（`1.0x ~ 2.5x`）双线性联动。
+   - 实时读取当前会话 `gen_metadata` 遥测数据，在 `0 ~ 500 tok/s` 区间内将雪花密度（`10 ~ 252` 片）与下落速度（`1.0x ~ 2.5x`）双线性联动。
    - 空闲时轻雪微飘，高速输出（如 `300+ tok/s`）时大雪疾落。
 2. **上下文窗口积雪（Context-Window Snowdrift）**
    - 输入框顶部边缘会随当前会话上下文窗口占用率（`0% ~ 100%`）平滑堆叠起伏积雪，自动贴合输入框圆角弧度。
