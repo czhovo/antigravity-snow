@@ -24,8 +24,8 @@
         const CARD_OVERLAP = 32;
         const SIDE_PAD = 32;
         const MIN_FLAKES = 10;
-        const MAX_FLAKES = 252;
-        const MAX_TPS = 500;
+        const MAX_FLAKES = 494;
+        const MAX_TPS = 1000;
 
         const makeRandomDriftWave = () => {
             const randRange = (lo, hi) => lo + Math.random() * (hi - lo);
@@ -188,7 +188,7 @@
             const ratio = clamp01(tps / MAX_TPS);
             return {
                 flakes: Math.round(MIN_FLAKES + ratio * (MAX_FLAKES - MIN_FLAKES)),
-                speedMul: 1 + ratio * 1.5
+                speedMul: 1 + ratio * 3.0
             };
         };
 
@@ -736,7 +736,7 @@
                     if (!f.retiring) activeCount++;
                 }
                 if (activeCount < targetFlakes) {
-                    const addCount = Math.min(7, targetFlakes - activeCount);
+                    const addCount = Math.min(12, targetFlakes - activeCount);
                     for (let i = 0; i < addCount; i++) {
                         state.flakes.push(spawnFlake(cardW, false));
                     }
