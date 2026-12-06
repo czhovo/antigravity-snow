@@ -189,7 +189,7 @@
             const ratio = clamp01(tps / MAX_TPS);
             return {
                 flakes: Math.round(MIN_FLAKES + ratio * (MAX_FLAKES - MIN_FLAKES)),
-                speedMul: 1 + ratio * 3.0
+                speedMul: 1
             };
         };
 
