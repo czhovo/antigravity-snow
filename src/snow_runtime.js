@@ -27,6 +27,18 @@
         const MAX_FLAKES = 252;
         const MAX_TPS = 500;
 
+        const makeRandomDriftWave = () => {
+            const randRange = (lo, hi) => lo + Math.random() * (hi - lo);
+            const randPhase = () => Math.random() * Math.PI * 2;
+            return [
+                { f: randRange(8.5, 11.5), p: randPhase(), a: 0.17 },
+                { f: randRange(17.5, 22.5), p: randPhase(), a: 0.11 },
+                { f: randRange(31.0, 39.0), p: randPhase(), a: 0.07 },
+                { f: randRange(52.0, 64.0), p: randPhase(), a: 0.045 },
+                { f: randRange(82.0, 100.0), p: randPhase(), a: 0.025 }
+            ];
+        };
+
         const state = {
             convId: '',
             lastIdx: -1,
@@ -35,6 +47,7 @@
             speedMul: 1,
             targetPct: 0,
             curPct: 0,
+            driftWave: makeRandomDriftWave(),
             hasBaseline: false,
             compactedAck: false,
             lastCompactedStepIdx: -1,
@@ -179,7 +192,8 @@
                 startMs: performance.now(),
                 durationMs: 3800,
                 oldPct: Math.max(oldPct, 12),
-                newPct: Math.max(0, newPct)
+                newPct: Math.max(0, newPct),
+                nextWave: makeRandomDriftWave()
             };
         };
 
@@ -208,6 +222,7 @@
                 state.nativePctStable = false;
                 state.ctxBtnEl = null;
                 state.sleigh = null;
+                state.driftWave = makeRandomDriftWave();
                 state.lastStreamingCheckMs = 0;
                 state.cachedStreaming = false;
             }
@@ -336,14 +351,16 @@
             });
         };
 
-        const snowProfile = (x, w, pct) => {
+        const snowProfile = (x, w, pct, waveSpec) => {
             if (w <= 8 || pct <= 0.4) return 0;
             const u = clamp01(x / w);
             const env = smoothstep(0, Math.min(0.08, 22 / w), u) * smoothstep(0, Math.min(0.08, 22 / w), 1 - u);
-            const wave = 0.64
-                + 0.20 * Math.sin(u * 5.2 + 0.7)
-                + 0.11 * Math.sin(u * 11.4 + 2.1)
-                + 0.05 * Math.sin(u * 23.0 + 3.9);
+            const comps = waveSpec || state.driftWave;
+            let wave = 0.58;
+            for (let i = 0; i < comps.length; i++) {
+                const c = comps[i];
+                wave += c.a * Math.sin(u * c.f + c.p);
+            }
             const winH = Math.max(360, window.innerHeight || 900);
             const maxH = Math.min(SKY_H - 12, winH * (0.0018 + Math.pow(clamp01(pct / 100), 0.92) * 0.0152));
             return Math.max(0, maxH * wave * env);
@@ -651,6 +668,7 @@
                 state.lastCompactedStepIdx = -1;
                 state.domCompactTs = 0;
                 state.sleigh = null;
+                state.driftWave = makeRandomDriftWave();
                 pollTelemetry();
             } else if (curActiveCid && curActiveCid === state.convId) {
                 const nativePct = readNativeContextPct(nowMs);
@@ -722,6 +740,7 @@
                 const p = elapsed / state.sleigh.durationMs;
                 if (p >= 1) {
                     state.curPct = state.sleigh.newPct;
+                    if (state.sleigh.nextWave) state.driftWave = state.sleigh.nextWave;
                     state.sleigh = null;
                 } else {
                     sleighX = lerp(-46, cardW + 86, p);
@@ -772,10 +791,12 @@
             state.flakes = nextFlakes;
 
             // 2. Undulating snow drift
-            const drawPctAt = (x) => {
-                if (!state.sleigh) return state.curPct;
+            const drawSnowHeightAt = (x) => {
+                if (!state.sleigh) return snowProfile(x, cardW, state.curPct, state.driftWave);
                 const tSweep = smoothstep(sleighX - 18, sleighX + 12, x);
-                return lerp(state.sleigh.newPct, state.sleigh.oldPct, tSweep);
+                const hNew = snowProfile(x, cardW, state.sleigh.newPct, state.sleigh.nextWave || state.driftWave);
+                const hOld = snowProfile(x, cardW, state.sleigh.oldPct, state.driftWave);
+                return lerp(hNew, hOld, tSweep);
             };
             const maxVisiblePct = state.sleigh
                 ? Math.max(state.sleigh.oldPct, state.sleigh.newPct)
@@ -791,13 +812,13 @@
                 ctx.fillStyle = grad;
 
                 ctx.beginPath();
-                for (let x = 0; x <= cardW; x += 3) {
+                for (let x = 0; x <= cardW; x += 2) {
                     const baseY = SKY_H + cornerDropY(x, cardW, state.cardRadius);
-                    const py = baseY - snowProfile(x, cardW, drawPctAt(x));
+                    const py = baseY - drawSnowHeightAt(x);
                     if (x === 0) ctx.moveTo(SIDE_PAD + x, py);
                     else ctx.lineTo(SIDE_PAD + x, py);
                 }
-                for (let x = cardW; x >= 0; x -= 3) {
+                for (let x = cardW; x >= 0; x -= 2) {
                     ctx.lineTo(SIDE_PAD + x, SKY_H + cornerDropY(x, cardW, state.cardRadius) + 1.2);
                 }
                 ctx.closePath();
