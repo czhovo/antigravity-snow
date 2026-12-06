@@ -48,17 +48,22 @@ function patchUtilsJs(utilsContent) {
             const snowCache = new Map();
             const snowInFlight = new Map();
             const cpTailCache = new Map();
+            const childToParent = new Map();
+            const childMetaCache = new Map();
+            const UUID_GLOBAL_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
             const readCompactionState = (cid, effLimit) => {
                 try {
                     const tp = pathMod.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
-                    if (!fsMod.existsSync(tp)) return { sig: '0', compacted: false, compacted_step_idx: -1, compacted_pct: 0 };
+                    if (!fsMod.existsSync(tp)) return { sig: '0', compacted: false, compacted_step_idx: -1, compacted_pct: 0, children: [] };
                     const st = fsMod.statSync(tp);
                     const tSig = st.mtimeMs + ':' + st.size;
                     const cached = cpTailCache.get(cid);
                     let cpInfo = null;
+                    let children = [];
                     if (cached && cached.sig === tSig) {
                         cpInfo = cached.cpInfo;
+                        children = cached.children || [];
                     } else {
                         const readSize = Math.min(st.size, 65536);
                         const buf = Buffer.alloc(readSize);
@@ -71,9 +76,19 @@ function patchUtilsJs(utilsContent) {
                         const lines = buf.toString('utf8').split('\\n');
                         let lastPlannerIdx = -1;
                         let lastCheckpoint = null;
+                        const childSet = new Set();
                         for (const ln of lines) {
                             const s = ln.trim();
                             if (!s || s[0] !== '{') continue;
+                            if (s.indexOf('conversationId') !== -1 || s.indexOf('conversation_id') !== -1 || s.indexOf('subagent') !== -1 || s.indexOf('Subagent') !== -1) {
+                                const matches = s.match(UUID_GLOBAL_RE);
+                                if (matches) {
+                                    for (const u of matches) {
+                                        const low = u.toLowerCase();
+                                        if (low !== cid) childSet.add(low);
+                                    }
+                                }
+                            }
                             let obj = null;
                             try { obj = JSON.parse(s); } catch (_pe) { continue; }
                             const t = obj && obj.type;
@@ -85,10 +100,14 @@ function patchUtilsJs(utilsContent) {
                                 lastCheckpoint = { step_index: Number.isNaN(si) ? 0 : si, output_tokens: Number(obj.output_tokens || 0) };
                             }
                         }
+                        children = Array.from(childSet);
+                        for (const ch of children) {
+                            childToParent.set(ch, cid);
+                        }
                         if (lastCheckpoint && lastCheckpoint.step_index > lastPlannerIdx) {
                             cpInfo = lastCheckpoint;
                         }
-                        cpTailCache.set(cid, { sig: tSig, cpInfo });
+                        cpTailCache.set(cid, { sig: tSig, cpInfo, children });
                         if (cpTailCache.size > 40) {
                             const firstKey = cpTailCache.keys().next().value;
                             cpTailCache.delete(firstKey);
@@ -98,11 +117,11 @@ function patchUtilsJs(utilsContent) {
                         const lim = (effLimit && effLimit > 0 && effLimit !== 1048576) ? effLimit : 524288;
                         const estCtx = 18000 + Number(cpInfo.output_tokens || 0);
                         const pct = Math.min(100, Math.round((estCtx / lim) * 1000) / 10);
-                        return { sig: tSig, compacted: true, compacted_step_idx: cpInfo.step_index, compacted_pct: pct };
+                        return { sig: tSig, compacted: true, compacted_step_idx: cpInfo.step_index, compacted_pct: pct, children };
                     }
-                    return { sig: tSig, compacted: false, compacted_step_idx: -1, compacted_pct: 0 };
+                    return { sig: tSig, compacted: false, compacted_step_idx: -1, compacted_pct: 0, children };
                 } catch (_ce) {
-                    return { sig: '0', compacted: false, compacted_step_idx: -1, compacted_pct: 0 };
+                    return { sig: '0', compacted: false, compacted_step_idx: -1, compacted_pct: 0, children: [] };
                 }
             };
 
@@ -333,21 +352,78 @@ function patchUtilsJs(utilsContent) {
                         const m = String(fname).match(/^([0-9a-f-]{36})\\.db(?:-wal)?$/i);
                         if (!m) return;
                         const cid = m[1].toLowerCase();
-                        const prevT = pendingTimers.get(cid);
-                        if (prevT) clearTimeout(prevT);
-                        pendingTimers.set(cid, setTimeout(() => {
-                            pendingTimers.delete(cid);
-                            broadcastSnowUpdate(cid);
-                        }, 250));
-                        const prevF = followupTimers.get(cid);
-                        if (prevF) clearTimeout(prevF);
-                        followupTimers.set(cid, setTimeout(() => {
-                            followupTimers.delete(cid);
-                            broadcastSnowUpdate(cid);
-                        }, 900));
+                        const parentCid = childToParent.get(cid) || '';
+                        const notifyTargets = parentCid && parentCid !== cid ? [cid, parentCid] : [cid];
+                        for (const targetCid of notifyTargets) {
+                            const prevT = pendingTimers.get(targetCid);
+                            if (prevT) clearTimeout(prevT);
+                            pendingTimers.set(targetCid, setTimeout(() => {
+                                pendingTimers.delete(targetCid);
+                                broadcastSnowUpdate(targetCid);
+                            }, 250));
+                            const prevF = followupTimers.get(targetCid);
+                            if (prevF) clearTimeout(prevF);
+                            followupTimers.set(targetCid, setTimeout(() => {
+                                followupTimers.delete(targetCid);
+                                broadcastSnowUpdate(targetCid);
+                            }, 900));
+                        }
                     });
                 }
             } catch (_we) {}
+
+            const aggregateActiveSubagents = async (children) => {
+                if (!Array.isArray(children) || children.length === 0) {
+                    return { subagent_tok_per_sec: 0, subagent_mtime_ms: 0, active_subagents: 0 };
+                }
+                const nowMs = Date.now();
+                let totalTps = 0;
+                let maxMtime = 0;
+                let activeCnt = 0;
+                for (const ch of children) {
+                    const chDb = pathMod.join(convDir, ch + '.db');
+                    if (!fsMod.existsSync(chDb)) continue;
+                    let dbSt = null;
+                    let walSt = null;
+                    try { dbSt = fsMod.statSync(chDb); } catch (_s1) {}
+                    try {
+                        const chWal = chDb + '-wal';
+                        if (fsMod.existsSync(chWal)) walSt = fsMod.statSync(chWal);
+                    } catch (_s2) {}
+                    if (!dbSt) continue;
+                    const chMtime = Math.max(dbSt.mtimeMs || 0, walSt ? (walSt.mtimeMs || 0) : 0);
+                    if ((nowMs - chMtime) > 12000) continue;
+                    activeCnt++;
+                    if (chMtime > maxMtime) maxMtime = chMtime;
+                    const chSig = dbSt.mtimeMs + ':' + dbSt.size + ':' + (walSt ? (walSt.mtimeMs + ':' + walSt.size) : '0');
+                    let meta = null;
+                    const cached = childMetaCache.get(ch);
+                    if (cached && cached.sig === chSig) {
+                        meta = cached.meta;
+                    } else {
+                        try {
+                            meta = await queryLatestGenMeta(chDb);
+                        } catch (_qe) {
+                            meta = cached ? cached.meta : null;
+                        }
+                        childMetaCache.set(ch, { sig: chSig, meta });
+                        if (childMetaCache.size > 60) {
+                            childMetaCache.delete(childMetaCache.keys().next().value);
+                        }
+                    }
+                    const tps = Number(meta && meta.tok_per_sec || 0);
+                    if (tps > 0) {
+                        totalTps += tps;
+                    } else if ((nowMs - chMtime) < 6000) {
+                        totalTps += 35;
+                    }
+                }
+                return {
+                    subagent_tok_per_sec: Math.round(totalTps * 10) / 10,
+                    subagent_mtime_ms: Math.round(maxMtime),
+                    active_subagents: activeCnt
+                };
+            };
 
             electron_1.ipcMain.handle('ag-snow-telemetry:read', async (_event, activeConvId) => {
                 try {
@@ -370,9 +446,10 @@ function patchUtilsJs(utilsContent) {
                     const sig = dbSig + '|' + cpState.sig;
                     const cached = snowCache.get(cid);
                     const nowMs = Date.now();
-                    const attachCp = (baseRes) => {
+                    const subAgg = await aggregateActiveSubagents(cpState.children);
+                    const attachExtra = (baseRes) => {
                         if (!baseRes) return null;
-                        const out = Object.assign({}, baseRes);
+                        const out = Object.assign({}, baseRes, subAgg);
                         const cp = readCompactionState(cid, out.ctx_limit || 524288);
                         out.compacted = cp.compacted;
                         out.compacted_step_idx = cp.compacted_step_idx;
@@ -380,26 +457,27 @@ function patchUtilsJs(utilsContent) {
                         return out;
                     };
                     if (cached && cached.sig === sig) {
-                        return cached.result;
+                        return attachExtra(cached.result);
                     }
                     if (cached && cached.dbSig === dbSig && cached.result) {
-                        const updated = attachCp(cached.result);
+                        const updated = attachExtra(cached.result);
                         snowCache.set(cid, { sig, dbSig, result: updated, queriedAt: cached.queriedAt || nowMs });
                         return updated;
                     }
                     const hasNativeSqlite = Boolean(getNodeSqlite() && typeof getNodeSqlite().DatabaseSync === 'function');
                     if (!hasNativeSqlite && cached && (nowMs - (cached.queriedAt || 0)) < 1500) {
-                        return attachCp(cached.result);
+                        return attachExtra(cached.result);
                     }
                     if (snowInFlight.has(cid)) {
-                        return await snowInFlight.get(cid);
+                        const r = await snowInFlight.get(cid);
+                        return attachExtra(r);
                     }
                     const p = queryLatestGenMeta(dbPath).then((res) => {
                         snowInFlight.delete(cid);
                         if (res) {
                             res.conv_id = cid;
                             res.db_mtime_ms = Math.round(mtimeMs);
-                            const enriched = attachCp(res);
+                            const enriched = attachExtra(res);
                             snowCache.set(cid, { sig, dbSig, result: enriched, queriedAt: Date.now() });
                             if (snowCache.size > 40) {
                                 const firstKey = snowCache.keys().next().value;
@@ -409,12 +487,12 @@ function patchUtilsJs(utilsContent) {
                         }
                         if (cached) {
                             cached.queriedAt = Date.now();
-                            return attachCp(cached.result);
+                            return attachExtra(cached.result);
                         }
                         return null;
                     }).catch(() => {
                         snowInFlight.delete(cid);
-                        return cached ? attachCp(cached.result) : null;
+                        return cached ? attachExtra(cached.result) : null;
                     });
                     snowInFlight.set(cid, p);
                     return await p;

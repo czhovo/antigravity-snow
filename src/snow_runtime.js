@@ -44,6 +44,8 @@
             lastIdx: -1,
             lastWriteMs: 0,
             tokPerSec: 0,
+            subTokPerSec: 0,
+            subLastWriteMs: 0,
             speedMul: 1,
             targetPct: 0,
             curPct: 0,
@@ -176,9 +178,12 @@
 
         const computeSnowDynamics = (nowMs) => {
             const streamingBtn = isActiveConvStreaming(nowMs);
-            const recentWrite = state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500;
-            if (!streamingBtn && !recentWrite) return { flakes: MIN_FLAKES, speedMul: 1 };
-            const tps = Number(state.tokPerSec || 0);
+            const mainActive = streamingBtn || (state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500);
+            const subActive = state.subLastWriteMs > 0 && (nowMs - state.subLastWriteMs) < 7500 && state.subTokPerSec > 0;
+            if (!mainActive && !subActive) return { flakes: MIN_FLAKES, speedMul: 1 };
+            const mainTps = mainActive ? Number(state.tokPerSec || 0) : 0;
+            const subTps = subActive ? Number(state.subTokPerSec || 0) : 0;
+            const tps = mainTps + subTps;
             if (!(tps > 0)) return { flakes: streamingBtn ? 11 : MIN_FLAKES, speedMul: 1 };
             const ratio = clamp01(tps / MAX_TPS);
             return {
@@ -213,6 +218,8 @@
                 state.lastIdx = -1;
                 state.lastWriteMs = 0;
                 state.tokPerSec = 0;
+                state.subTokPerSec = 0;
+                state.subLastWriteMs = 0;
                 state.hasBaseline = false;
                 state.compactedAck = false;
                 state.lastCompactedStepIdx = -1;
@@ -239,6 +246,14 @@
             const newIdx = Number(data.idx || 0);
             const newPct = Math.max(0, Math.min(100, Number(data.ctx_pct || 0)));
             const newTps = Math.max(0, Number(data.tok_per_sec || 0));
+            const subTps = Math.max(0, Number(data.subagent_tok_per_sec || 0));
+            const subMtimeMs = Number(data.subagent_mtime_ms || 0);
+            if (subTps > 0 && subMtimeMs > 0 && (Date.now() - subMtimeMs) < 12000) {
+                state.subTokPerSec = subTps;
+                state.subLastWriteMs = performance.now();
+            } else if (subTps <= 0) {
+                state.subTokPerSec = 0;
+            }
             const dataCompacted = Boolean(data.compacted);
             const dataCpStep = dataCompacted ? Number(data.compacted_step_idx || 0) : -1;
             const dataCpPct = dataCompacted ? Math.max(0, Math.min(100, Number(data.compacted_pct || 0))) : 0;
@@ -323,6 +338,8 @@
                 if (state.convId !== '') {
                     state.convId = '';
                     state.tokPerSec = 0;
+                    state.subTokPerSec = 0;
+                    state.subLastWriteMs = 0;
                     state.targetPct = 0;
                     state.curPct = 0;
                     state.hasBaseline = false;
@@ -630,7 +647,7 @@
             // Adaptive FPS: 60fps during sleigh animation, 30fps while streaming, 24fps idle
             const minFrameGap = state.sleigh
                 ? 15
-                : ((state.cachedStreaming || (state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500)) ? 32 : 41);
+                : ((state.cachedStreaming || (state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500) || (state.subLastWriteMs > 0 && (nowMs - state.subLastWriteMs) < 7500 && state.subTokPerSec > 0)) ? 32 : 41);
             if (state.lastDrawMs > 0 && (nowMs - state.lastDrawMs) < minFrameGap) {
                 return;
             }
@@ -667,6 +684,8 @@
                 state.compactedAck = false;
                 state.lastCompactedStepIdx = -1;
                 state.domCompactTs = 0;
+                state.subTokPerSec = 0;
+                state.subLastWriteMs = 0;
                 state.sleigh = null;
                 state.driftWave = makeRandomDriftWave();
                 pollTelemetry();
