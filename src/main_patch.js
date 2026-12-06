@@ -492,7 +492,8 @@ function patchUtilsJs(utilsContent) {
                     try { dbSt = fsMod.statSync(dbPath); } catch (_s1) {}
                     try { if (fsMod.existsSync(walPath)) walSt = fsMod.statSync(walPath); } catch (_s2) {}
                     if (!dbSt) return null;
-                    const mtimeMs = Math.max(dbSt.mtimeMs || 0, walSt ? (walSt.mtimeMs || 0) : 0);
+                    const walActiveMs = (walSt && walSt.size > 0) ? (walSt.mtimeMs || 0) : 0;
+                    const mtimeMs = Math.max(dbSt.mtimeMs || 0, walActiveMs);
                     const cpState = readCompactionState(cid, 524288);
                     const dbSig = dbSt.mtimeMs + ':' + dbSt.size + ':' + (walSt ? (walSt.mtimeMs + ':' + walSt.size) : '0');
                     const sig = dbSig + '|' + cpState.sig;

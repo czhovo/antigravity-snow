@@ -177,7 +177,8 @@
         };
 
         const computeSnowDynamics = (nowMs) => {
-            const streamingBtn = isActiveConvStreaming(nowMs);
+            const justSwitched = state.convSwitchMs > 0 && (nowMs - state.convSwitchMs) < 350;
+            const streamingBtn = justSwitched ? false : isActiveConvStreaming(nowMs);
             const mainActive = streamingBtn || (state.lastWriteMs > 0 && (nowMs - state.lastWriteMs) < 5500);
             const subActive = state.subLastWriteMs > 0 && (nowMs - state.subLastWriteMs) < 7500 && state.subTokPerSec > 0;
             if (!mainActive && !subActive) return { flakes: MIN_FLAKES, speedMul: 1 };
@@ -260,7 +261,8 @@
 
             if (switched || !state.hasBaseline) {
                 const nowMs = performance.now();
-                const streamingNow = isActiveConvStreaming(nowMs);
+                const justSwitched = state.convSwitchMs > 0 && (nowMs - state.convSwitchMs) < 350;
+                const streamingNow = justSwitched ? false : isActiveConvStreaming(nowMs);
                 const mtimeAge = Date.now() - Number(data.db_mtime_ms || 0);
                 const initPct = dataCompacted ? dataCpPct : newPct;
                 state.lastIdx = newIdx;
@@ -677,6 +679,12 @@
             if (curActiveCid && curActiveCid !== state.convId) {
                 state.convId = curActiveCid;
                 state.convSwitchMs = nowMs;
+                state.lastIdx = -1;
+                state.lastWriteMs = 0;
+                state.tokPerSec = 0;
+                state.speedMul = 1;
+                state.lastStreamingCheckMs = 0;
+                state.cachedStreaming = false;
                 state.lastNativePct = -1;
                 state.nativePctStable = false;
                 state.ctxBtnEl = null;
