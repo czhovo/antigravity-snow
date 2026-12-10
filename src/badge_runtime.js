@@ -144,9 +144,9 @@
                 'align-items:center',
                 'justify-content:center',
                 'box-sizing:border-box',
-                'width:400px',
-                'min-width:400px',
-                'max-width:400px',
+                'width:416px',
+                'min-width:416px',
+                'max-width:416px',
                 'overflow:hidden',
                 'white-space:nowrap',
                 'gap:6px',
@@ -159,7 +159,7 @@
                 'cursor:pointer',
                 'user-select:none',
                 '-webkit-app-region:no-drag',
-                'transition:background-color 0.15s ease, border-color 0.15s ease'
+                'transition:background-color 0.15s ease, border-color 0.15s ease, right 0.15s ease, width 0.15s ease'
             ].join(';');
 
             el.addEventListener('click', () => {
@@ -216,7 +216,7 @@
             const entry = (cid && lastEntry && lastEntry.conversation_id === cid) ? lastEntry : null;
             if (!entry) {
                 const dot = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#f077af;flex-shrink:0;"></span>`;
-                el.innerHTML = `${dot}<span>0/512K (0.0%) · 0(0%) / 0 / 0</span>`;
+                el.innerHTML = `${dot}<span>0/512K (0.0%) · 0(0.0%) / 0 / 0</span>`;
                 return;
             }
 
@@ -249,7 +249,7 @@
             const turnCached = Math.max(0, Number(entry.turn_cached || 0));
             const turnUncached = Math.max(0, Number(entry.turn_uncached || 0));
             const turnInputTotal = turnCached + turnUncached;
-            const cacheHitPct = turnInputTotal > 0 ? Math.round((turnCached / turnInputTotal) * 100) : 0;
+            const cacheHitPct = turnInputTotal > 0 ? ((turnCached / turnInputTotal) * 100).toFixed(1) : '0.0';
             const turnStr = isCompacted
                 ? '已压缩'
                 : `${fmtNum(turnCached)}(${cacheHitPct}%) / ${fmtNum(turnUncached)} / ${fmtNum(entry.turn_output)}`;
@@ -374,7 +374,130 @@
             }
         }
 
+        let lastBadgeRight = -1;
+        let lastBadgeWidth = -1;
+        const repositionBadge = () => {
+            try {
+                const el = document.getElementById('ag-token-status-badge');
+                if (!el) return;
+                const winW = window.innerWidth || 1280;
+                const BASE_W = 416;
+
+                let leftLimit = 220;
+                let breadcrumbEl = null;
+                const bcCandidates = document.querySelectorAll('[aria-label="Breadcrumb"], nav[aria-label*="Breadcrumb" i]');
+                for (const bc of bcCandidates) {
+                    const br = bc.getBoundingClientRect ? bc.getBoundingClientRect() : null;
+                    if (br && br.width > 0 && br.height > 0 && br.top >= -2 && br.bottom <= 64) {
+                        breadcrumbEl = bc;
+                        leftLimit = Math.max(leftLimit, br.right);
+                        break;
+                    }
+                }
+
+                let headerBar = null;
+                let headerRect = null;
+                if (breadcrumbEl) {
+                    let cur = breadcrumbEl.parentElement;
+                    while (cur && cur !== document.body && cur !== document.documentElement) {
+                        const hr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                        if (!hr || hr.height > 68 || hr.top < -4 || hr.bottom > 72) break;
+                        headerBar = cur;
+                        headerRect = hr;
+                        cur = cur.parentElement;
+                    }
+                }
+
+                let rightLimit = headerBar && headerRect && headerRect.width > 0 ? headerRect.right : (winW - 56);
+                if (headerBar && headerRect && headerRect.width > 0 && winW - headerRect.right < 56) {
+                    rightLimit = Math.min(rightLimit, winW - 56);
+                }
+
+                const isInsideTallScrollArea = (node) => {
+                    let p = node && node.parentElement;
+                    while (p && p !== document.body && p !== document.documentElement) {
+                        const st = window.getComputedStyle(p);
+                        if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay')) {
+                            const pr = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
+                            if (pr && pr.height > 80) return true;
+                        }
+                        p = p.parentElement;
+                    }
+                    return false;
+                };
+
+                const hasTopBarLayerAncestor = (node) => {
+                    let p = node;
+                    while (p && p !== document.body && p !== document.documentElement) {
+                        const pr = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
+                        if (pr && pr.height > 0 && pr.height <= 68 && pr.top >= -4 && pr.bottom <= 72) {
+                            const st = window.getComputedStyle(p);
+                            const pos = st ? st.position : '';
+                            if (pos === 'fixed' || pos === 'absolute' || pos === 'sticky' || p.tagName === 'HEADER' || p.tagName === 'NAV') {
+                                return true;
+                            }
+                        }
+                        p = p.parentElement;
+                    }
+                    return false;
+                };
+
+                const considerControl = (ctrl, inHeaderBar) => {
+                    if (!ctrl || ctrl === el || el.contains(ctrl)) return;
+                    if (breadcrumbEl && breadcrumbEl.contains(ctrl)) return;
+                    if (!inHeaderBar) {
+                        if (ctrl.closest('[data-testid="user-input-step"], [data-testid="planner-response-text"], [data-testid="conversation-row-sidebar"], article')) return;
+                        if (isInsideTallScrollArea(ctrl)) return;
+                        if (!hasTopBarLayerAncestor(ctrl)) return;
+                    }
+                    const r = ctrl.getBoundingClientRect ? ctrl.getBoundingClientRect() : null;
+                    if (!r || r.width <= 0 || r.height <= 0 || r.width > 260 || r.height > 48) return;
+                    if (r.top < -2 || r.bottom > 68) return;
+                    if (r.left < leftLimit + 4) return;
+                    const st = window.getComputedStyle(ctrl);
+                    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return;
+                    if (r.left < rightLimit) {
+                        rightLimit = r.left;
+                    }
+                };
+
+                if (headerBar) {
+                    const headerControls = headerBar.querySelectorAll('button, [role="button"], [role="tab"], input[type="checkbox"], a');
+                    for (const ctrl of headerControls) considerControl(ctrl, true);
+                }
+                const globalTopControls = document.body.querySelectorAll('button, [role="button"]');
+                for (const ctrl of globalTopControls) {
+                    if (headerBar && headerBar.contains(ctrl)) continue;
+                    considerControl(ctrl, false);
+                }
+
+                const availW = Math.max(160, rightLimit - leftLimit - 28);
+                const finalW = Math.min(BASE_W, Math.floor(availW));
+                const finalRight = Math.max(12, Math.round(winW - (rightLimit - 14)));
+
+                if (Math.abs(finalRight - lastBadgeRight) >= 2) {
+                    lastBadgeRight = finalRight;
+                    el.style.right = `${finalRight}px`;
+                }
+                if (Math.abs(finalW - lastBadgeWidth) >= 2) {
+                    lastBadgeWidth = finalW;
+                    el.style.width = `${finalW}px`;
+                    el.style.minWidth = `${finalW}px`;
+                    el.style.maxWidth = `${finalW}px`;
+                }
+            } catch (_re) {}
+        };
+
+        const scheduleReposition = () => {
+            setTimeout(repositionBadge, 60);
+            setTimeout(repositionBadge, 260);
+        };
+
         refresh();
+        scheduleReposition();
+        window.addEventListener('resize', scheduleReposition);
+        document.addEventListener('pointerup', scheduleReposition, true);
+        setInterval(repositionBadge, 800);
         setInterval(refresh, 15000);
         setInterval(checkNativeCompactionDrop, 150);
     };
