@@ -19,11 +19,7 @@ Data-driven snowfall, context-window snowdrift, Santa sleigh compaction animatio
    - 当执行 `/compact` 或触发自动上下文压缩时，圣诞老人与红鼻驯鹿会拉着雪橇从左向右驰过输入框顶部，扬起雪雾并将积雪扫薄至压缩后的新高度。
 
 ### 模块 B：顶部悬浮 Token 胶囊（`badge`，可独立安装）
-- **实时用量一览**：位于顶部栏右侧，自适应浅色 / 暗色主题，实时展示：
-  - 当前上下文窗口占用与占比（如 `142.5K/512K (27.8%)`），并随占用率切换状态圆点颜色
-  - 本轮 `缓存命中(命中率) / 非缓存输入 / 输出`（缓存命中率精确到 1 位小数，如 `138.2K(97.0%) / 4.3K / 1.6K`）
-  - 压缩完成后状态自动更新为 `~XXK/512K (X.X%) · 已压缩`
-- **顶栏智能避让**：自动避让右侧边栏及顶栏右侧功能按钮，窗口缩放或展开面板时不遮挡原生控件。
+- **实时用量展示**：位于顶部栏，自适应浅色 / 暗色主题，实时显示当前会话的上下文窗口占用与占比，以及本轮的缓存命中（含命中率）、非缓存输入与输出 Token 用量，并随上下文占用率变化提示状态色。
 - **双击快捷压缩**：连续点击两次胶囊即可快捷填入并发送 `/compact`。
 
 ### 通用设计
@@ -100,7 +96,7 @@ window.__agTestSantaSleigh()
 - `src/main_patch.js` — 下雪模块主进程补丁（`ag-snow-telemetry:read` / `updated`）
 - `src/snow_runtime.js` — 下雪模块渲染进程运行时（Canvas 降雪、积雪与圣诞老人雪橇动画）
 - `src/badge_main_patch.js` — 悬浮胶囊模块主进程补丁（`ag-badge-status:read` / `updated`）
-- `src/badge_runtime.js` — 悬浮胶囊模块渲染进程运行时（实时用量展示、缓存命中率、顶栏避让与双击 `/compact`）
+- `src/badge_runtime.js` — 悬浮胶囊模块渲染进程运行时（Token 用量展示与双击 `/compact`）
 
 ---
 
