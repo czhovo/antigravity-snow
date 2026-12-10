@@ -1,7 +1,7 @@
 {
   "name": "antigravity-snow",
   "version": "1.0.0",
-  "description": "Data-driven snowfall, context-window snowdrift, and instant Santa sleigh compaction animation for Google Antigravity",
+  "description": "Data-driven snowfall, context-window snowdrift, Santa sleigh compaction animation, and floating token status badge for Google Antigravity",
   "main": "install.js",
   "scripts": {
     "install-all": "node install.js",
